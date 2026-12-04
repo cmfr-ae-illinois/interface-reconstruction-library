@@ -149,9 +149,8 @@ struct VF {
         const double matched_vf =
             IRL::getVolumeMoments<IRL::Volume>(cell, candidate) /
             cell.calculateVolume();
-        const bool match_failed =
-            !std::isfinite(matched_vf) ||
-            std::abs(matched_vf - vfrac) > match_tolerance;
+        const bool match_failed = !std::isfinite(matched_vf) ||
+                                  std::abs(matched_vf - vfrac) > 5.0e-14;
         if (match_failed) return;
         interface_array(i, j, k) = candidate;
       });

@@ -340,7 +340,7 @@ struct PU_H2F {
             IRL::getVolumeMoments<IRL::Volume>(cell, candidate) /
             cell.calculateVolume();
         const bool match_failed = !std::isfinite(matched_vf) ||
-                                  std::abs(matched_vf - liq_vf) > 1.0e-14;
+                                  std::abs(matched_vf - liq_vf) > 5.0e-14;
         if (match_failed) return;
         jibben_array(i, j, k) = candidate;
 
@@ -523,7 +523,7 @@ struct PU_H2F {
             IRL::getVolumeMoments<IRL::Volume>(cell, pu_paraboloid) /
             cell.calculateVolume();
         const bool match_failed = !std::isfinite(matched_vf) ||
-                                  std::abs(matched_vf - liq_vf) > 1.0e-14;
+                                  std::abs(matched_vf - liq_vf) > 5.0e-14;
         if (match_failed) return;
 
         pu_array(i, j, k) = pu_paraboloid;

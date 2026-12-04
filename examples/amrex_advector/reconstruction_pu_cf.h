@@ -203,7 +203,7 @@ struct PU_CF {
             IRL::getVolumeMoments<IRL::Volume>(cell, candidate) /
             cell.calculateVolume();
         const bool match_failed =
-            !std::isfinite(matched_vf) || std::abs(matched_vf - vf) > 1.0e-14;
+            !std::isfinite(matched_vf) || std::abs(matched_vf - vf) > 5.0e-14;
         if (match_failed) return;
         cf_interface_array(i, j, k) = candidate;
       });
@@ -373,7 +373,7 @@ struct PU_CF {
             IRL::getVolumeMoments<IRL::Volume>(cell, pu_paraboloid) /
             cell.calculateVolume();
         const bool match_failed = !std::isfinite(matched_vf) ||
-                                  std::abs(matched_vf - liq_vf) > 1.0e-14;
+                                  std::abs(matched_vf - liq_vf) > 5.0e-14;
         if (match_failed) return;
 
         interface_array(i, j, k) = pu_paraboloid;
