@@ -12,30 +12,16 @@
 
 extern "C" {
 
-void c_HF3D_LVIRA_Normal_Variant(const double* a_vfrac, int* i_in, int* j_in,
-                                 int* imNOTNEED, double* a_normal) {
+void c_HF3D_LVIRA_Normal_Variant(const double* a_vfrac, int* Nx_in, int* Ny_in,
+                                 int* Nz_in, double* a_normal) {
   assert(a_vfrac != nullptr);
-  assert(i_in != nullptr);
-  assert(j_in != nullptr);
-  assert(imNOTNEED != nullptr);
+  assert(Nx_in != nullptr);
+  assert(Ny_in != nullptr);
+  assert(Nz_in != nullptr);
   assert(a_normal != nullptr);
-  int Nx = 7;
-  int Ny = 7;
-  int Nz = 7;
-  int upper[3] = {6, 6, 6};
-  int lower[3] = {0, 0, 0};
-  if (*i_in != *j_in) {
-    // Momentum direction: remove uppermost cell
-    upper[*i_in - 1] = 5;
-
-    // Normal direction: remove lowermost cell
-    lower[*j_in - 1] = 1;
-  }
-
-  // Calculate stencil dimensions
-  Nx = upper[0] - lower[0] + 1;
-  Ny = upper[1] - lower[1] + 1;
-  Nz = upper[2] - lower[2] + 1;
+  int Nx = *Nx_in;
+  int Ny = *Ny_in;
+  int Nz = *Nz_in;
   // Lambda
   // Populate a stencil from the 7x7x7 Fortran array
   auto populateStencil = [&](auto& vfrac) {
@@ -43,17 +29,16 @@ void c_HF3D_LVIRA_Normal_Variant(const double* a_vfrac, int* i_in, int* j_in,
     const int ny = static_cast<int>(vfrac[0].size());
     const int nz = static_cast<int>(vfrac[0][0].size());
 
-    assert(nx == Nx);
-    assert(ny == Ny);
-    assert(nz == Nz);
+    assert(nx == *Nx_in);
+    assert(ny == *Ny_in);
+    assert(nz == *Nz_in);
 
     for (int i = 0; i < nx; ++i) {
       for (int j = 0; j < ny; ++j) {
         for (int k = 0; k < nz; ++k) {
-          const int fi = i + lower[0];
-          const int fj = j + lower[1];
-          const int fk = k + lower[2];
-
+          const int fi = i;
+          const int fj = j;
+          const int fk = k;
           // Fortran column-major indexing (7x7x7)
           vfrac[i][j][k] = a_vfrac[fi + 7 * (fj + 7 * fk)];
         }
@@ -82,6 +67,21 @@ void c_HF3D_LVIRA_Normal_Variant(const double* a_vfrac, int* i_in, int* j_in,
     std::array<std::array<std::array<double, 6>, 6>, 7> vfrac{};
     populateStencil(vfrac);
     IRL::HeightFunctions_3D<7, 6, 6, IRL::SeparatorVariant> hf;
+    normal = hf.lvira_normal(vfrac);
+  } else if (Nx == 6 && Ny == 7 && Nz == 7) {
+    std::array<std::array<std::array<double, 7>, 7>, 6> vfrac{};
+    populateStencil(vfrac);
+    IRL::HeightFunctions_3D<6, 7, 7, IRL::SeparatorVariant> hf;
+    normal = hf.lvira_normal(vfrac);
+  } else if (Nx == 7 && Ny == 6 && Nz == 7) {
+    std::array<std::array<std::array<double, 7>, 6>, 7> vfrac{};
+    populateStencil(vfrac);
+    IRL::HeightFunctions_3D<7, 6, 7, IRL::SeparatorVariant> hf;
+    normal = hf.lvira_normal(vfrac);
+  } else if (Nx == 7 && Ny == 7 && Nz == 6) {
+    std::array<std::array<std::array<double, 6>, 7>, 7> vfrac{};
+    populateStencil(vfrac);
+    IRL::HeightFunctions_3D<7, 7, 6, IRL::SeparatorVariant> hf;
     normal = hf.lvira_normal(vfrac);
   } else {
     std::cout << "Unsupported grid dimensions: " << Nx << "x" << Ny << "x" << Nz
