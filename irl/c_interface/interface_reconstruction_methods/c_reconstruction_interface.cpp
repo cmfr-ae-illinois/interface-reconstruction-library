@@ -121,9 +121,11 @@ void c_reconstructHF3D_Variant(const double* a_vfrac, const double* a_center,
       }
     }
   };
+
   // Simple Stuff
   // Construct stencil center
   const IRL::Pt center(a_center[0], a_center[1], a_center[2]);
+
   // Reconstruction status
   IRL::HeightFunctionStatus status = IRL::HeightFunctionStatus::NOT_SOLVED;
 
@@ -148,10 +150,26 @@ void c_reconstructHF3D_Variant(const double* a_vfrac, const double* a_center,
     populateStencil(vfrac);
     *a_separator->obj_ptr = IRL::reconstructionWithHeightFunctions3D<7, 6, 6>(
         vfrac, center, *a_dx, &status);
+  } else if (*Nx == 6 && *Ny == 7 && *Nz == 7) {
+    std::array<std::array<std::array<double, 7>, 7>, 6> vfrac{};
+    populateStencil(vfrac);
+    *a_separator->obj_ptr = IRL::reconstructionWithHeightFunctions3D<6, 7, 7>(
+        vfrac, center, *a_dx, &status);
+  } else if (*Nx == 7 && *Ny == 6 && *Nz == 7) {
+    std::array<std::array<std::array<double, 7>, 6>, 7> vfrac{};
+    populateStencil(vfrac);
+    *a_separator->obj_ptr = IRL::reconstructionWithHeightFunctions3D<7, 6, 7>(
+        vfrac, center, *a_dx, &status);
+  } else if (*Nx == 7 && *Ny == 7 && *Nz == 6) {
+    std::array<std::array<std::array<double, 6>, 7>, 7> vfrac{};
+    populateStencil(vfrac);
+    *a_separator->obj_ptr = IRL::reconstructionWithHeightFunctions3D<7, 7, 6>(
+        vfrac, center, *a_dx, &status);
   } else {
     std::cout << "Unsupported grid dimensions: " << *Nx << "x" << *Ny << "x"
               << *Nz << std::endl;
   }
+  *a_status = static_cast<int>(status);
 }
 
 void c_reconstructPU3D_RectCub_Variant(

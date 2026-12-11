@@ -363,9 +363,9 @@ Normal PUST<CellType>::solveFace(const double STin, const Pt& P0, const Pt& P1,
       // std::cout << "Control Point 2: " << arc.control_point_2() << "\n";
       // std::cout << "weight 1: " << arc.weight(1) << "\n";
       // std::cout << "weight 1: " << arc.weight(2) << "\n";
-      int QuadRuleOrder = 50;
-      const auto& abscissea = AbscissaeGauss<double, 50>();
-      const auto& weights = WeightsGauss<double, 50>();
+      int QuadRuleOrder = 5;
+      const auto& abscissea = AbscissaeGauss<double, 5>();
+      const auto& weights = WeightsGauss<double, 5>();
       for (int j = 0; j < QuadRuleOrder; ++j) {
         const double t = 0.5 * (1.0 + abscissea[j]);
         const double w = weights[j];

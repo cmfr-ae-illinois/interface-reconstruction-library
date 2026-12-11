@@ -176,13 +176,16 @@ std::vector<Pt> PU<CellType>::intersectEdge(const Pt& x0, const Pt& x1,
   std::vector<double> values = {};
   // Also get the sign of these values
   std::vector<double> signs = {};
+  Pt edge = (x1 - x0);
+  double dx = edge[1] * edge[1] + edge[2] * edge[2] + edge[0] * edge[0];
+  dx = std::sqrt(dx);
   for (int i = 0; i < Npartitions + 1; i++) {
     Pt temp =
         (1 - static_cast<double>(i) / static_cast<double>(Npartitions)) * x0 +
         (static_cast<double>(i) / static_cast<double>(Npartitions)) * x1;
     sampleLocations.push_back(temp);
 
-    double val = this->getPU(temp);
+    double val = this->getPU(temp) / dx;
     values.push_back(val);
 
     double sgn = (0.0 < val) - (val < 0.0);
@@ -200,7 +203,7 @@ std::vector<Pt> PU<CellType>::intersectEdge(const Pt& x0, const Pt& x1,
   double lowerVal;
   double midVal;
 
-  double tol = 1e-12;
+  double tol = 1e-6;
   double max_iters = 2000;
   double weight;
   for (int i = 0; i < Npartitions; i++) {
@@ -231,7 +234,7 @@ std::vector<Pt> PU<CellType>::intersectEdge(const Pt& x0, const Pt& x1,
       // Apply Bisection Method
       for (int j = 0; j < max_iters; j++) {  // Do until you reach max iters
         midX = 0.5 * (upperX + lowerX);
-        midVal = this->getPU(midX);
+        midVal = this->getPU(midX) / dx;
         if (std::abs(midVal) < tol) {
           break;
         } else if (midVal > 0.0) {
