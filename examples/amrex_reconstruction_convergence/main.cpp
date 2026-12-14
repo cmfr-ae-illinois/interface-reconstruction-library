@@ -29,7 +29,6 @@
 
 #include "irl/amrex/sepunion_multifab.h"
 #include "irl/generic_cutting/generic_cutting_definitions.h"
-#include "irl/geometry/implicit_surfaces/general_implicit_surface.h"
 #include "irl/interface_reconstruction_methods/reconstruction_interface.h"
 #include "irl/paraboloid_reconstruction/paraboloid_parametrized_surface.h"
 
@@ -1186,33 +1185,6 @@ void outputMixedCellMomentErrors(
   amrex::Print() << "  wrote mixed-cell moment errors: " << filename << "\n";
 }
 
-namespace {
-
-class AlignedParaboloidSurface final
-    : public IRL::GeneralImplicitSurface<double> {
- public:
-  explicit AlignedParaboloidSurface(const IRL::AlignedParaboloid& paraboloid)
-      : a_(paraboloid.a()), b_(paraboloid.b()) {}
-
-  double F(const double& u, const double& v, const double& w) const override {
-    return w + a_ * u * u + b_ * v * v;
-  }
-
-  Vec3 gradF(const double& u, const double& v, const double&) const override {
-    return Vec3(2.0 * a_ * u, 2.0 * b_ * v, 1.0);
-  }
-
-  Mat3 hessF(const double&, const double&, const double&) const override {
-    return Vec3(2.0 * a_, 2.0 * b_, 0.0).asDiagonal();
-  }
-
- private:
-  double a_;
-  double b_;
-};
-
-}  // namespace
-
 CurvatureErrorNorms computeAndPrintCurvatureErrorNorms(
     const SurfaceVariant& exact_surface,
     const amrex::SepUnionMultiFab& interface_with_ghost,
@@ -1240,27 +1212,27 @@ CurvatureErrorNorms computeAndPrintCurvatureErrorNorms(
               vf >= IRL::global_constants::VF_HIGH)
             continue;
 
-          // Project the same cell center independently onto each surface.
+          // Use the same sample for the exact and reconstructed curvatures:
+          // the cell center projected onto the exact zero level set.
           const Eigen::Vector3d center(
               problo[0] + (static_cast<double>(i) + 0.5) * dx[0],
               problo[1] + (static_cast<double>(j) + 0.5) * dx[1],
               problo[2] + (static_cast<double>(k) + 0.5) * dx[2]);
-          const Eigen::Vector3d exact_sample = std::visit(
+          const Eigen::Vector3d projected = std::visit(
               [&](const auto& s) { return s.projectPointOnSurface(center); },
               exact_surface);
           const double exact_mean = std::visit(
               [&](const auto& s) {
-                return s.meanCurvature(exact_sample[0], exact_sample[1],
-                                       exact_sample[2]);
+                return s.meanCurvature(projected[0], projected[1],
+                                       projected[2]);
               },
               exact_surface);
           const double exact_curvedness = std::visit(
               [&](const auto& s) {
-                return s.curvedness(exact_sample[0], exact_sample[1],
-                                    exact_sample[2]);
+                return s.curvedness(projected[0], projected[1], projected[2]);
               },
               exact_surface);
-          if (!exact_sample.allFinite() || !std::isfinite(exact_mean) ||
+          if (!projected.allFinite() || !std::isfinite(exact_mean) ||
               !std::isfinite(exact_curvedness) || exact_curvedness <= 0.0) {
             std::ostringstream message;
             message << "Curvature error requires finite exact curvature and "
@@ -1273,22 +1245,13 @@ CurvatureErrorNorms computeAndPrintCurvatureErrorNorms(
           const auto& reconstruction = iface(i, j, k);
           if (reconstruction.type() ==
               IRL::SeparatorUnion::SeparatorType::Paraboloid) {
-            const auto& paraboloid = reconstruction.getParaboloid();
-            const auto& frame = paraboloid.getReferenceFrame();
-            const IRL::Pt offset = IRL::Pt(center[0], center[1], center[2]) -
-                                   paraboloid.getDatum();
-            const Eigen::Vector3d local_center(
-                frame[0] * offset, frame[1] * offset, frame[2] * offset);
-            const AlignedParaboloidSurface surface(
-                paraboloid.getAlignedParaboloid());
-            const Eigen::Vector3d reconstructed_sample =
-                surface.projectPointOnSurface(local_center);
-            if (!reconstructed_sample.allFinite()) {
-              amrex::Abort("Nonfinite projected paraboloid sample.");
-            }
-            reconstructed_mean = surface.meanCurvature(reconstructed_sample[0],
-                                                       reconstructed_sample[1],
-                                                       reconstructed_sample[2]);
+            IRL::ParaboloidParametrizedSurfaceOutput surface(
+                reconstruction.getParaboloid());
+            // This evaluator returns kappa_1 + kappa_2, whereas the exact
+            // implicit surface uses H = (kappa_1 + kappa_2) / 2.
+            reconstructed_mean =
+                0.5 * surface.getMeanCurvatureNonAligned(
+                          IRL::Pt(projected[0], projected[1], projected[2]));
           } else if (reconstruction.type() !=
                      IRL::SeparatorUnion::SeparatorType::OnePlane) {
             amrex::Abort(
