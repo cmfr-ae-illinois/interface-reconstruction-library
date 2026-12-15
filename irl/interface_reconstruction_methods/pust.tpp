@@ -682,6 +682,104 @@ Normal PUST<CellType>::solveFaceParaboloid(
   return total;
 }
 
+template <class CellType>
+double PUST<CellType>::computeAverageContactAngle(
+    const Pt& P0, const Pt& P1, const Pt& P2, const Pt& P3,
+    const SeparatorVariant* a_separator, const bool debug) {
+  using AreaAndSurface =
+      AddSurfaceOutput<Area, ParaboloidParametrizedSurfaceOutput>;
+  // Geometry of the face
+  Pt dP1 = P1 - P0;
+  Pt dP2 = P2 - P1;
+  Normal edge1 = {dP1[0], dP1[1], dP1[2]};
+  Normal edge2 = {dP2[0], dP2[1], dP2[2]};
+  Normal faceNormal = IRL::crossProduct(edge1, edge2);
+  faceNormal.normalize();
+
+  // Give space for working variables
+  double averageContactAngle, arcLength;
+  averageContactAngle = 0.0;
+  arcLength = 0.0;
+
+  // Calculate the parametric surface from the face polygon and the paraboloid
+  ParaboloidParametrizedSurfaceOutput paramSurface;
+  AreaAndSurface area_and_surf;
+  const auto SeparatorPointer = std::get_if<Paraboloid>(a_separator);
+  if (const auto sepPtr = std::get_if<Paraboloid>(a_separator)) {
+    // Make Polygon
+    Polygon poly;
+    poly.setNumberOfVertices(4);
+    poly[0] = P0;
+    poly[1] = P1;
+    poly[2] = P2;
+    poly[3] = P3;
+    poly.calculateAndSetPlaneOfExistence();
+    // Make the parametric surface
+    area_and_surf =
+        intersectPolygonWithParaboloid<AreaAndSurface>(poly, *sepPtr);
+    paramSurface = area_and_surf.getSurface();
+  } else {
+    std::cout << "Error: Invalid separator type\n";
+    return -1.0;
+  }
+  // At this point, we have the parametric surface, so get the arcs
+  const std::vector<RationalBezierArc> arcs = paramSurface.getArcs();
+  // Loop over arcs and integrate with 5 Quadrature Points
+  constexpr int QuadRuleOrder = 5;
+  const auto& abscissea = AbscissaeGauss<double, QuadRuleOrder>();
+  const auto& weights = WeightsGauss<double, QuadRuleOrder>();
+  for (const RationalBezierArc& arc : arcs) {  // Loop over each arc
+    for (int j = 0; j < QuadRuleOrder; ++j) {
+      const double t = 0.5 * (1.0 + abscissea[j]);
+      const double w = weights[j];
+
+      // Evaluation Points
+      Pt pt = arc.point(t);
+      // get normal,tangent, and surface tension at each point.
+
+      // Arc tangent
+      Pt ArcTangent = arc.derivative(t);
+      Normal tan = Normal(ArcTangent[0], ArcTangent[1], ArcTangent[2]);
+      double speed =
+          std::sqrt(tan[0] * tan[0] + tan[1] * tan[1] + tan[2] * tan[2]);
+      tan.normalize();
+      // Surface Normal
+      Normal normal = SeparatorPointer->getNormal(pt);
+      normal.normalize();
+      // Get surface tangent
+      Normal surfaceTangent = IRL::crossProduct(tan, normal);
+      surfaceTangent.normalize();
+      double dot = tan * normal;
+      if (debug) {
+        std::cout << "Paraboloid: " << *SeparatorPointer << "\n";
+        std::cout << "Point: " << pt << "\n";
+        std::cout << "Tangent: " << tan << "\n";
+        std::cout << "Normal: " << normal << "\n";
+        std::cout << "Surface Tangent: " << surfaceTangent << "\n";
+        std::cout << "t dot n: " << dot << "\n";
+      }
+
+      if (surfaceTangent * faceNormal < 0) {
+        std::cout << "WARNING: TANGENT DIRECTION IS OPPOSITE TO FACE NORMAL\n "
+                     "FLIPPING TANGENT DIRECTION\n";
+        surfaceTangent = -surfaceTangent;
+      }
+
+      // Compute Contact angle
+      double contactAngle = std::atan2(
+          surfaceTangent * faceNormal,
+          surfaceTangent *
+              faceNormal);  // Double check this formula for contact angle
+
+      averageContactAngle += 0.5 * w * contactAngle * speed;
+      arcLength += 0.5 * w * speed;
+    }
+  }
+
+  averageContactAngle = averageContactAngle / safelyTiny(arcLength);
+  return averageContactAngle;
+}
+
 // Compute Face Area Contribution
 template <class CellType>
 double PUST<CellType>::computeFaceAreaContribution(
