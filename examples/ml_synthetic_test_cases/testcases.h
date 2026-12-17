@@ -76,8 +76,8 @@ static std::vector<float> extractFlattenedSubstencil(
     int stencil_size,
     int include_moments)
 {
-    constexpr bool include_Surface_Area = false;
-    constexpr bool include_Eigenvalues = false;
+    bool include_Surface_Area = false;
+    bool include_Eigenvalues = false;
 
     const int half = stencil_size / 2;
 
@@ -144,27 +144,27 @@ static std::vector<float> extractFlattenedSubstencil(
 
 void shell_testcase(IRL::Classifier& classifier)
 {
-    constexpr int domain_size   = 36;
-    constexpr int stencil_size  = 5;
-    constexpr int half          = stencil_size / 2;
+    int domain_size   = 36;
+    int stencil_size  = 5;
+    int half          = stencil_size / 2;
 
     // 0 -> vfrac only
     // 1 -> vfrac + first moments
     // 2 -> vfrac + first moments + global 2nd moments
-    constexpr int include_moments = ml.getIncludeMoments();
-    constexpr bool include_Surface_Area = ml.getIncludeSurfaceArea();
-    constexpr bool include_Eigenvalues = ml.getIncludeEigenvalues();
+    int include_moments = classifier.getIncludeMoments();
+    bool include_Surface_Area = classifier.getIncludeSurfaceArea();
+    bool include_Eigenvalues = classifier.getIncludeEigenvalues();
 
-    constexpr int no_symmetries = 48;
-    constexpr float noise_stddev = 0.0f;
-    constexpr float epsilon_connect = 1e-12f;
-    constexpr double epsilon = 1.0e-10;
+    int no_symmetries = 48;
+    float noise_stddev = 0.0f;
+    float epsilon_connect = 1e-12f;
+    double epsilon = 1.0e-10;
 
-    constexpr double bubble_diameter = 30.0;
-    constexpr double bubble_radius   = 0.5 * bubble_diameter;
+    double bubble_diameter = 30.0;
+    double bubble_radius   = 0.5 * bubble_diameter;
 
-    constexpr double step_size = 0.2*std::sqrt(3.0);
-    constexpr int thickness_multiplier = 10;
+    double step_size = 0.005 * std::sqrt(3.0);
+    int thickness_multiplier = 41;
 
     using ScalarField3D = std::vector<std::vector<std::vector<double>>>;
     using VectorField3D = std::vector<std::vector<std::vector<Eigen::Vector3d>>>;
@@ -364,7 +364,8 @@ void shell_testcase(IRL::Classifier& classifier)
 
     for (int m = 1; m <= thickness_multiplier; ++m) {
 
-        const double thickness    = m * step_size;
+        const double thickness = std::sqrt(3.0) + (m - (thickness_multiplier + 1) / 2.0) * step_size;
+
         const double outer_radius = bubble_radius + 0.5 * thickness;
         const double inner_radius = bubble_radius - 0.5 * thickness;
 
@@ -480,15 +481,8 @@ void shell_testcase(IRL::Classifier& classifier)
                     //std::cout << "Now in thickness " << thickness << ", cell (" << i << ", " << j << ", " << k << ")\n";
                     //std::cout << "Length of flattened state before: " << flattened_state.size() << "\n";
 
-                    IRL::preprocess_stencil(
-                        flattened_state,
-                        stencil_size,
-                        no_symmetries,
-                        include_moments,
-                        include_Surface_Area,
-                        include_Eigenvalues,
-                        noise_stddev,
-                        epsilon_connect
+                    classifier.preprocess_stencil(
+                        flattened_state
                     );
 
                     //std::cout << "Length of flattened state: " << flattened_state.size() << "\n";

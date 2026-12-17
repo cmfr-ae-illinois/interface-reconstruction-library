@@ -7,6 +7,7 @@
 #include <sstream>
 #include <system_error>
 #include "common_functions.h"
+#include <cstdint>
 
 #include <vtkSmartPointer.h>
 #include <vtkEnSightGoldBinaryReader.h>
@@ -37,6 +38,20 @@
 namespace IRL {
 
 namespace fs = std::filesystem;
+
+struct SimulationStats {
+    // Timing
+    std::uint64_t classifications = 0;
+    double totalLoopSeconds = 0.0;
+
+    // nplane = 2 diagnostic
+    std::uint64_t nplaneTimesteps = 0;
+    std::uint64_t nplane2Total = 0;
+    std::uint64_t nplane2Sheet = 0;
+    std::uint64_t nplane2SheetEdge = 0;
+    std::uint64_t nplane2Other = 0;
+    std::uint64_t nplane2Unmapped = 0;
+};
 
 static std::string makeTimestepTag(int timestep)
 {
@@ -85,7 +100,8 @@ void classify_timestep(IRL::Classifier& classifier, const std::string& filenameN
     const std::string& outputDataFilename,
     const std::string& outputPlicFilename,
     std::vector<int>* savedClasses = nullptr, int downsample_factor = 2, double pdistribution_step = 0.0,
-    bool write_output = true) 
+    bool write_output = true,
+    SimulationStats* stats = nullptr)
     {
 
     int canonicalize_symmetries = classifier.getNoSymmetries();
@@ -474,7 +490,8 @@ void classify_timestep(IRL::Classifier& classifier, const std::string& filenameN
     int no_ligament_tip = 0;
     int no_isolated = 0; // for pre-processing
 
-    double start_time = static_cast<double>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    // First identify all interface cells (not timed)
+    std::vector<vtkIdType> interface_cells;
 
     // Loop through interior cells (excluding half-cell boundary)
     for (int i = half; i < nx - half; ++i) {
@@ -483,325 +500,347 @@ void classify_timestep(IRL::Classifier& classifier, const std::string& filenameN
 
                 vtkIdType centerCellId = i + j * nx + k * nx * ny;
 
-                // Skip if no interface
                 double vof_center = newVOF->GetComponent(centerCellId, 0);
-                if (vof_center <= epsilon_connectivity || vof_center >= 1.0 - epsilon_connectivity) {
-                    continue;
-                }
 
-                //int center_sid = structure_id[centerCellId]; // for pre-processing Herrmann style
+                if (vof_center > epsilon_connectivity &&
+                    vof_center < 1.0 - epsilon_connectivity) {
 
-                no_filled_cells++;
-
-                // Compute physical center and size of central cell
-                double x0_c = newXCoords->GetValue(i);
-                double x1_c = newXCoords->GetValue(i + 1);
-                double y0_c = newYCoords->GetValue(j);
-                double y1_c = newYCoords->GetValue(j + 1);
-                double z0_c = newZCoords->GetValue(k);
-                double z1_c = newZCoords->GetValue(k + 1);
-
-                double dx_c = x1_c - x0_c;
-                double dy_c = y1_c - y0_c;
-                double dz_c = z1_c - z0_c;
-                double cx_c = 0.5 * (x0_c + x1_c);
-                double cy_c = 0.5 * (y0_c + y1_c);
-                double cz_c = 0.5 * (z0_c + z1_c);
-
-                // Allocate stencil containers
-                std::vector<std::vector<std::vector<double>>> vfrac(
-                    stencil_size_reader,
-                    std::vector<std::vector<double>>(
-                        stencil_size_reader,
-                        std::vector<double>(stencil_size_reader, 0.0)));
-
-                std::vector<std::vector<std::vector<Eigen::Vector3d>>> firstMoment(
-                    stencil_size_reader,
-                    std::vector<std::vector<Eigen::Vector3d>>(
-                        stencil_size_reader,
-                        std::vector<Eigen::Vector3d>(stencil_size_reader, Eigen::Vector3d::Zero())));
-
-                std::vector<std::vector<std::vector<double>>> surfaceArea(
-                    stencil_size_reader,
-                    std::vector<std::vector<double>>(
-                        stencil_size_reader,
-                        std::vector<double>(stencil_size_reader, 0.0)));
-
-
-                // Loop over neighborhood cells in stencil
-                for (int di = -half; di <= half; ++di) {
-                    for (int dj = -half; dj <= half; ++dj) {
-                        for (int dk = -half; dk <= half; ++dk) {
-
-                            int ni = i + di;
-                            int nj = j + dj;
-                            int nk = k + dk;
-
-                            vtkIdType cellId = ni + nj * nx + nk * nx * ny;
-                            if (cellId < 0 || cellId >= newVOF->GetNumberOfTuples())
-                                continue;
-
-                            // Get local cell size and center
-                            double x0 = newXCoords->GetValue(ni);
-                            double x1 = newXCoords->GetValue(ni + 1);
-                            double y0 = newYCoords->GetValue(nj);
-                            double y1 = newYCoords->GetValue(nj + 1);
-                            double z0 = newZCoords->GetValue(nk);
-                            double z1 = newZCoords->GetValue(nk + 1);
-
-                            double dx = x1 - x0;
-                            double dy = y1 - y0;
-                            double dz = z1 - z0;
-                            double cx = 0.5 * (x0 + x1);
-                            double cy = 0.5 * (y0 + y1);
-                            double cz = 0.5 * (z0 + z1);
-
-                            // If center has no structure id (shouldn't happen if vof_center is interface), skip cell
-                            // And if neighbor is not part of the same structure, ignore it for classification.
-                            double alpha = newVOF->GetComponent(cellId, 0);
-                            double bary[3];
-                            newLiquidBarycenter->GetTuple(cellId, bary);
-
-                            // Map physical barycenter into the classifier's unit-cell stencil.
-                            //
-                            // Each stencil cell is treated as a unit cell centered at integer offset
-                            // (di, dj, dk) from the center cell.
-                            double bx_unit = static_cast<double>(di) + (bary[0] - cx) / dx;
-                            double by_unit = static_cast<double>(dj) + (bary[1] - cy) / dy;
-                            double bz_unit = static_cast<double>(dk) + (bary[2] - cz) / dz;
-
-                            // First moment in classifier unit coordinates.
-                            Eigen::Vector3d m1(
-                                alpha * bx_unit,
-                                alpha * by_unit,
-                                alpha * bz_unit);
-
-                            double area_unit = 0.0;
-
-                            if (include_Surface_Area) {
-                                double area_phys = newSurfaceArea->GetComponent(cellId, 0);
-
-                                // Approximate scalar area normalization.
-                                // Exact for cubic/isotropic scaling; approximate for anisotropic cells.
-                                double V = dx * dy * dz;
-                                double area_scale = std::pow(std::max(V, 1.0e-300), 2.0 / 3.0);
-
-                                area_unit = area_phys / area_scale;
-                            }
-
-                            int si = di + half;
-                            int sj = dj + half;
-                            int sk = dk + half;
-
-                            vfrac[si][sj][sk] = alpha;
-                            firstMoment[si][sj][sk] = m1;
-
-                            if (include_Surface_Area) {
-                                surfaceArea[si][sj][sk] = area_unit;
-                            }
-                        }
-                    }
-                }/*
-                for (int di = -half; di <= half; ++di) {
-                    for (int dj = -half; dj <= half; ++dj) {
-                        for (int dk = -half; dk <= half; ++dk) {
-
-                            int ni = i + di;
-                            int nj = j + dj;
-                            int nk = k + dk;
-
-                            vtkIdType cellId = ni + nj * nx + nk * nx * ny;
-                            if (cellId < 0 || cellId >= newVOF->GetNumberOfTuples())
-                                continue;
-
-                            double alpha = newVOF->GetComponent(cellId, 0);
-                            double m1[3] = {0.0, 0.0, 0.0};
-                            newFirstMoment->GetTuple(cellId, m1);
-                            //double area = newSurfaceArea->GetComponent(cellId, 0);
-
-                            int si = di + half;
-                            int sj = dj + half;
-                            int sk = dk + half;
-
-                            vfrac[si][sj][sk] = alpha;
-                            firstMoment[si][sj][sk] = Eigen::Vector3d(m1[0], m1[1], m1[2]);
-                            //surfaceArea[si][sj][sk] = area;
-                        }
-                    }
-                }*/
-                // Flatten stencil into 1D vector
-                std::vector<double> flattened_state;
-                for (int si = 0; si < stencil_size_reader; ++si) {
-                    for (int sj = 0; sj < stencil_size_reader; ++sj) {
-                        for (int sk = 0; sk < stencil_size_reader; ++sk) {
-                            if (include_Moments >= 0) {
-                                flattened_state.push_back(vfrac[si][sj][sk]);
-                            }
-                            if (include_Moments >= 1) {
-                                flattened_state.push_back(firstMoment[si][sj][sk].x());
-                                flattened_state.push_back(firstMoment[si][sj][sk].y());
-                                flattened_state.push_back(firstMoment[si][sj][sk].z());
-                            }
-                            if (include_Surface_Area) {
-                                flattened_state.push_back(surfaceArea[si][sj][sk]);
-                            }
-                        }
-                    }
-                }
-
-                // Make flattened_state a float vector
-                std::vector<float> flattened_state_float(flattened_state.begin(), flattened_state.end());
-
-                if (include_Moments >= 2) {
-                    Eigen::Matrix3d secondMoment = IRL::compute2ndMoment(flattened_state_float, stencil_size_reader, 1); // from_ith_moment=1
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(0, 0))); // xx
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(1, 1))); // yy
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(2, 2))); // zz
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(0, 1))); // xy
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(0, 2))); // xz
-                    flattened_state_float.push_back(static_cast<float>(secondMoment(1, 2))); // yz
-                }
-
-                if (include_Eigenvalues) {
-                    IRL::appendInertiaEigenvalues(flattened_state_float, stencil_size_reader, 1);
-                }
-
-                //Preprocess stencil
-                
-                classifier.preprocess_stencil(flattened_state_float);
-
-                // Classify
-                std::vector<float> out_probs;
-                int predicted_class = classifier.classify(flattened_state_float, &out_probs);
-                float max_prob = *std::max_element(out_probs.begin(), out_probs.end());
-                certainty->SetValue(centerCellId, max_prob);
-
-                switch (predicted_class) {
-                    case 0:
-                        no_paraboloids++;
-                        interface_type->SetValue(centerCellId, 0);
-                        break;
-                    case 1:
-                        no_cylinders++;
-                        interface_type->SetValue(centerCellId, 1);
-                        break;
-                    case 2:
-                        no_spheres++;
-                        interface_type->SetValue(centerCellId, 2);
-                        break;
-                    case 3:
-                        no_sheets++;
-                        interface_type->SetValue(centerCellId, 3);
-                        break;
-                    case 4:
-                        no_ligament_tip++;
-                        interface_type->SetValue(centerCellId, 4);
-                        break;
-                    case 5:
-                        no_cut_sheets++;
-                        interface_type->SetValue(centerCellId, 5);
-                        //std::cout << "certainty for class 5: " << max_prob << "\n";
-                        /*
-                        // Debugging: print stencil and moments for first few class 5 predictions
-                        static int printed_class5 = 0;
-                        if (printed_class5 < 5) {
-                            ++printed_class5;
-
-                            std::vector<CellData> dbg_stencil;
-                            SecondMoments dbg_I{};
-                            SecondMoments* dbg_Ip = (include_Moments >= 2) ? &dbg_I : nullptr;
-                            Eigenvalues dbg_eig{};
-                            Eigenvalues* dbg_eigp = include_Eigenvalues ? &dbg_eig : nullptr;
-
-                            IRL::unpackStencil(
-                                flattened_state_float,
-                                dbg_stencil,
-                                dbg_Ip,
-                                dbg_eigp,
-                                stencil_size_reader,
-                                include_Moments,
-                                include_Surface_Area,
-                                include_Eigenvalues
-                            );
-                            
-                            std::cout << "\n============================================================\n";
-                            std::cout << "CLASS 5 STENCIL DEBUG #" << printed_class5 << "\n";
-                            std::cout << "domain cell = [" << i << "," << j << "," << k << "]\n";
-                            std::cout << "centerCellId = " << centerCellId << "\n";
-                            std::cout << "vof_center = " << vof_center << "\n";
-                            std::cout << "certainty = " << max_prob << "\n";
-                            std::cout << "stencil_size = " << stencil_size_reader << "\n";
-                            std::cout << "Include moments: " << include_Moments << "\n";
-                            std::cout << "Include surface area: " << include_Surface_Area << "\n";
-                            std::cout << "Include eigenvalues: " << include_Eigenvalues << "\n";
-
-                            for (int sk = 0; sk < stencil_size_reader; ++sk) {
-                                std::cout << "\n----- z-slice k = " << sk << " -----\n";
-
-                                for (int sj = 0; sj < stencil_size_reader; ++sj) {
-                                    for (int si = 0; si < stencil_size_reader; ++si) {
-                                        const CellData& c = dbg_stencil[cellIndex(si, sj, sk, stencil_size_reader)];
-
-                                        float cx = 0.0f, cy = 0.0f, cz = 0.0f;
-                                        float surfArea = 0.0f;
-                                        if (include_Moments >= 1 && c.vfrac > 1.0e-12f) {
-                                            cx = c.mx / c.vfrac;
-                                            cy = c.my / c.vfrac;
-                                            cz = c.mz / c.vfrac;
-                                            if (include_Surface_Area) {
-                                                surfArea = c.area;
-                                            }
-                                        }
-
-                                        std::cout << "[" << si << "," << sj << "," << sk << "] "
-                                                << c.vfrac << " "
-                                                << "(" << cx << ", " << cy << ", " << cz << ")" << " A=" << surfArea;
-
-                                        if (si < stencil_size_reader - 1) {
-                                            std::cout << "    ";
-                                        }
-                                    }
-                                    std::cout << "\n";
-                                }
-                            }
-
-                            if (include_Moments >= 2) {
-                                std::cout << "Second moments: "
-                                        << dbg_I.Ixx << ", "
-                                        << dbg_I.Iyy << ", "
-                                        << dbg_I.Izz << ", "
-                                        << dbg_I.Ixy << ", "
-                                        << dbg_I.Ixz << ", "
-                                        << dbg_I.Iyz << "\n";
-                            }
-
-                            if (include_Eigenvalues) {
-                                std::cout << "Eigenvalues: "
-                                        << dbg_eig.lambda1 << ", "
-                                        << dbg_eig.lambda2 << ", "
-                                        << dbg_eig.lambda3 << "\n";
-                            }
-
-                            std::cout << "============================================================\n";
-                        }
-                        */
-                        break;
-                    default:
-                        std::cerr << "Warning: unknown predicted_class = " << predicted_class << std::endl;
-                        break;
-                }
-
-                if (savedClasses) {
-                    savedClasses->push_back(predicted_class);
+                    interface_cells.push_back(centerCellId);
                 }
             }
         }
     }
 
-    double end_time = static_cast<double>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    // Number of cells to classify
+    no_filled_cells = static_cast<int>(interface_cells.size());
+
+    // Start timing the classification of all interface cells
+    const auto start_time = std::chrono::steady_clock::now();
+
+    for (vtkIdType centerCellId : interface_cells) {
+
+        // Recover the cell indices
+        int i = static_cast<int>(centerCellId % nx);
+        int j = static_cast<int>((centerCellId / nx) % ny);
+        int k = static_cast<int>(centerCellId / (static_cast<vtkIdType>(nx) * ny));
+
+        // Compute physical center and size of central cell
+        double x0_c = newXCoords->GetValue(i);
+        double x1_c = newXCoords->GetValue(i + 1);
+        double y0_c = newYCoords->GetValue(j);
+        double y1_c = newYCoords->GetValue(j + 1);
+        double z0_c = newZCoords->GetValue(k);
+        double z1_c = newZCoords->GetValue(k + 1);
+
+        double dx_c = x1_c - x0_c;
+        double dy_c = y1_c - y0_c;
+        double dz_c = z1_c - z0_c;
+        double cx_c = 0.5 * (x0_c + x1_c);
+        double cy_c = 0.5 * (y0_c + y1_c);
+        double cz_c = 0.5 * (z0_c + z1_c);
+
+        // Allocate stencil containers
+        std::vector<std::vector<std::vector<double>>> vfrac(
+            stencil_size_reader,
+            std::vector<std::vector<double>>(
+                stencil_size_reader,
+                std::vector<double>(stencil_size_reader, 0.0)));
+
+        std::vector<std::vector<std::vector<Eigen::Vector3d>>> firstMoment(
+            stencil_size_reader,
+            std::vector<std::vector<Eigen::Vector3d>>(
+                stencil_size_reader,
+                std::vector<Eigen::Vector3d>(stencil_size_reader, Eigen::Vector3d::Zero())));
+
+        std::vector<std::vector<std::vector<double>>> surfaceArea(
+            stencil_size_reader,
+            std::vector<std::vector<double>>(
+                stencil_size_reader,
+                std::vector<double>(stencil_size_reader, 0.0)));
+
+
+        // Loop over neighborhood cells in stencil
+        for (int di = -half; di <= half; ++di) {
+            for (int dj = -half; dj <= half; ++dj) {
+                for (int dk = -half; dk <= half; ++dk) {
+
+                    int ni = i + di;
+                    int nj = j + dj;
+                    int nk = k + dk;
+
+                    vtkIdType cellId = ni + nj * nx + nk * nx * ny;
+                    if (cellId < 0 || cellId >= newVOF->GetNumberOfTuples())
+                        continue;
+
+                    // Get local cell size and center
+                    double x0 = newXCoords->GetValue(ni);
+                    double x1 = newXCoords->GetValue(ni + 1);
+                    double y0 = newYCoords->GetValue(nj);
+                    double y1 = newYCoords->GetValue(nj + 1);
+                    double z0 = newZCoords->GetValue(nk);
+                    double z1 = newZCoords->GetValue(nk + 1);
+
+                    double dx = x1 - x0;
+                    double dy = y1 - y0;
+                    double dz = z1 - z0;
+                    double cx = 0.5 * (x0 + x1);
+                    double cy = 0.5 * (y0 + y1);
+                    double cz = 0.5 * (z0 + z1);
+
+                    // If center has no structure id (shouldn't happen if vof_center is interface), skip cell
+                    // And if neighbor is not part of the same structure, ignore it for classification.
+                    double alpha = newVOF->GetComponent(cellId, 0);
+                    double bary[3];
+                    newLiquidBarycenter->GetTuple(cellId, bary);
+
+                    // Map physical barycenter into the classifier's unit-cell stencil.
+                    //
+                    // Each stencil cell is treated as a unit cell centered at integer offset
+                    // (di, dj, dk) from the center cell.
+                    double bx_unit = static_cast<double>(di) + (bary[0] - cx) / dx;
+                    double by_unit = static_cast<double>(dj) + (bary[1] - cy) / dy;
+                    double bz_unit = static_cast<double>(dk) + (bary[2] - cz) / dz;
+
+                    // First moment in classifier unit coordinates.
+                    Eigen::Vector3d m1(
+                        alpha * bx_unit,
+                        alpha * by_unit,
+                        alpha * bz_unit);
+
+                    double area_unit = 0.0;
+
+                    if (include_Surface_Area) {
+                        double area_phys = newSurfaceArea->GetComponent(cellId, 0);
+
+                        // Approximate scalar area normalization.
+                        // Exact for cubic/isotropic scaling; approximate for anisotropic cells.
+                        double V = dx * dy * dz;
+                        double area_scale = std::pow(std::max(V, 1.0e-300), 2.0 / 3.0);
+
+                        area_unit = area_phys / area_scale;
+                    }
+
+                    int si = di + half;
+                    int sj = dj + half;
+                    int sk = dk + half;
+
+                    vfrac[si][sj][sk] = alpha;
+                    firstMoment[si][sj][sk] = m1;
+
+                    if (include_Surface_Area) {
+                        surfaceArea[si][sj][sk] = area_unit;
+                    }
+                }
+            }
+        }/*
+        for (int di = -half; di <= half; ++di) {
+            for (int dj = -half; dj <= half; ++dj) {
+                for (int dk = -half; dk <= half; ++dk) {
+
+                    int ni = i + di;
+                    int nj = j + dj;
+                    int nk = k + dk;
+
+                    vtkIdType cellId = ni + nj * nx + nk * nx * ny;
+                    if (cellId < 0 || cellId >= newVOF->GetNumberOfTuples())
+                        continue;
+
+                    double alpha = newVOF->GetComponent(cellId, 0);
+                    double m1[3] = {0.0, 0.0, 0.0};
+                    newFirstMoment->GetTuple(cellId, m1);
+                    //double area = newSurfaceArea->GetComponent(cellId, 0);
+
+                    int si = di + half;
+                    int sj = dj + half;
+                    int sk = dk + half;
+
+                    vfrac[si][sj][sk] = alpha;
+                    firstMoment[si][sj][sk] = Eigen::Vector3d(m1[0], m1[1], m1[2]);
+                    //surfaceArea[si][sj][sk] = area;
+                }
+            }
+        }*/
+        // Flatten stencil into 1D vector
+        std::vector<double> flattened_state;
+        for (int si = 0; si < stencil_size_reader; ++si) {
+            for (int sj = 0; sj < stencil_size_reader; ++sj) {
+                for (int sk = 0; sk < stencil_size_reader; ++sk) {
+                    if (include_Moments >= 0) {
+                        flattened_state.push_back(vfrac[si][sj][sk]);
+                    }
+                    if (include_Moments >= 1) {
+                        flattened_state.push_back(firstMoment[si][sj][sk].x());
+                        flattened_state.push_back(firstMoment[si][sj][sk].y());
+                        flattened_state.push_back(firstMoment[si][sj][sk].z());
+                    }
+                    if (include_Surface_Area) {
+                        flattened_state.push_back(surfaceArea[si][sj][sk]);
+                    }
+                }
+            }
+        }
+
+        // Make flattened_state a float vector
+        std::vector<float> flattened_state_float(flattened_state.begin(), flattened_state.end());
+
+        if (include_Moments >= 2) {
+            Eigen::Matrix3d secondMoment = IRL::compute2ndMoment(flattened_state_float, stencil_size_reader, 1); // from_ith_moment=1
+            flattened_state_float.push_back(static_cast<float>(secondMoment(0, 0))); // xx
+            flattened_state_float.push_back(static_cast<float>(secondMoment(1, 1))); // yy
+            flattened_state_float.push_back(static_cast<float>(secondMoment(2, 2))); // zz
+            flattened_state_float.push_back(static_cast<float>(secondMoment(0, 1))); // xy
+            flattened_state_float.push_back(static_cast<float>(secondMoment(0, 2))); // xz
+            flattened_state_float.push_back(static_cast<float>(secondMoment(1, 2))); // yz
+        }
+
+        if (include_Eigenvalues) {
+            IRL::appendInertiaEigenvalues(flattened_state_float, stencil_size_reader, 1);
+        }
+
+        //Preprocess stencil
+        
+        classifier.preprocess_stencil(flattened_state_float);
+
+        // Classify
+        std::vector<float> out_probs;
+        int predicted_class = classifier.classify(flattened_state_float, &out_probs);
+        float max_prob = *std::max_element(out_probs.begin(), out_probs.end());
+        certainty->SetValue(centerCellId, max_prob);
+
+        switch (predicted_class) {
+            case 0:
+                no_paraboloids++;
+                interface_type->SetValue(centerCellId, 0);
+                break;
+            case 1:
+                no_cylinders++;
+                interface_type->SetValue(centerCellId, 1);
+                break;
+            case 2:
+                no_spheres++;
+                interface_type->SetValue(centerCellId, 2);
+                break;
+            case 3:
+                no_sheets++;
+                interface_type->SetValue(centerCellId, 3);
+                break;
+            case 4:
+                no_ligament_tip++;
+                interface_type->SetValue(centerCellId, 4);
+                break;
+            case 5:
+                no_cut_sheets++;
+                interface_type->SetValue(centerCellId, 5);
+                //std::cout << "certainty for class 5: " << max_prob << "\n";
+                /*
+                // Debugging: print stencil and moments for first few class 5 predictions
+                static int printed_class5 = 0;
+                if (printed_class5 < 5) {
+                    ++printed_class5;
+
+                    std::vector<CellData> dbg_stencil;
+                    SecondMoments dbg_I{};
+                    SecondMoments* dbg_Ip = (include_Moments >= 2) ? &dbg_I : nullptr;
+                    Eigenvalues dbg_eig{};
+                    Eigenvalues* dbg_eigp = include_Eigenvalues ? &dbg_eig : nullptr;
+
+                    IRL::unpackStencil(
+                        flattened_state_float,
+                        dbg_stencil,
+                        dbg_Ip,
+                        dbg_eigp,
+                        stencil_size_reader,
+                        include_Moments,
+                        include_Surface_Area,
+                        include_Eigenvalues
+                    );
+                    
+                    std::cout << "\n============================================================\n";
+                    std::cout << "CLASS 5 STENCIL DEBUG #" << printed_class5 << "\n";
+                    std::cout << "domain cell = [" << i << "," << j << "," << k << "]\n";
+                    std::cout << "centerCellId = " << centerCellId << "\n";
+                    std::cout << "vof_center = " << vof_center << "\n";
+                    std::cout << "certainty = " << max_prob << "\n";
+                    std::cout << "stencil_size = " << stencil_size_reader << "\n";
+                    std::cout << "Include moments: " << include_Moments << "\n";
+                    std::cout << "Include surface area: " << include_Surface_Area << "\n";
+                    std::cout << "Include eigenvalues: " << include_Eigenvalues << "\n";
+
+                    for (int sk = 0; sk < stencil_size_reader; ++sk) {
+                        std::cout << "\n----- z-slice k = " << sk << " -----\n";
+
+                        for (int sj = 0; sj < stencil_size_reader; ++sj) {
+                            for (int si = 0; si < stencil_size_reader; ++si) {
+                                const CellData& c = dbg_stencil[cellIndex(si, sj, sk, stencil_size_reader)];
+
+                                float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+                                float surfArea = 0.0f;
+                                if (include_Moments >= 1 && c.vfrac > 1.0e-12f) {
+                                    cx = c.mx / c.vfrac;
+                                    cy = c.my / c.vfrac;
+                                    cz = c.mz / c.vfrac;
+                                    if (include_Surface_Area) {
+                                        surfArea = c.area;
+                                    }
+                                }
+
+                                std::cout << "[" << si << "," << sj << "," << sk << "] "
+                                        << c.vfrac << " "
+                                        << "(" << cx << ", " << cy << ", " << cz << ")" << " A=" << surfArea;
+
+                                if (si < stencil_size_reader - 1) {
+                                    std::cout << "    ";
+                                }
+                            }
+                            std::cout << "\n";
+                        }
+                    }
+
+                    if (include_Moments >= 2) {
+                        std::cout << "Second moments: "
+                                << dbg_I.Ixx << ", "
+                                << dbg_I.Iyy << ", "
+                                << dbg_I.Izz << ", "
+                                << dbg_I.Ixy << ", "
+                                << dbg_I.Ixz << ", "
+                                << dbg_I.Iyz << "\n";
+                    }
+
+                    if (include_Eigenvalues) {
+                        std::cout << "Eigenvalues: "
+                                << dbg_eig.lambda1 << ", "
+                                << dbg_eig.lambda2 << ", "
+                                << dbg_eig.lambda3 << "\n";
+                    }
+
+                    std::cout << "============================================================\n";
+                }
+                */
+                break;
+            default:
+                std::cerr << "Warning: unknown predicted_class = " << predicted_class << std::endl;
+                break;
+        }
+
+        if (savedClasses) {
+            savedClasses->push_back(predicted_class);
+        }
+    }
+
+    const double loop_seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start_time).count();
+
+    if (stats) {
+        stats->classifications += static_cast<std::uint64_t>(no_filled_cells);
+        stats->totalLoopSeconds += loop_seconds;
+    }
+
     if (write_output) {
-        std::cout << "Total number of interface cells classified: " << no_filled_cells << std::endl;
-        std::cout << "Classification time (s): " << (end_time - start_time) / 1e9 << std::endl;
+        std::cout << "Total number of interface cells classified: "
+                << no_filled_cells << std::endl;
+
+        std::cout << "Classification time (s): "
+                << loop_seconds << std::endl;
     }
 
     if (pdistribution_step > 0.0) {
@@ -972,6 +1011,16 @@ void classify_timestep(IRL::Classifier& classifier, const std::string& filenameN
             }
         }
 
+        if (evaluateNplane2Sheets && stats) {
+            ++stats->nplaneTimesteps;
+
+            stats->nplane2Total += nplane2_total;
+            stats->nplane2Sheet += nplane2_as_sheet;
+            stats->nplane2SheetEdge += nplane2_as_sheet_edge;
+            stats->nplane2Other += nplane2_as_other;
+            stats->nplane2Unmapped += nplane2_unmapped;
+        }
+
         if (evaluateNplane2Sheets) {
             std::cout << "\n=== nplane=2 Sheet Diagnostic ===" << std::endl;
             std::cout << "PLIC cells with nplane = 2:           "
@@ -1066,6 +1115,7 @@ void classify_simulation(
     }
 
     int numberOfProcessedTimesteps = 0;
+    SimulationStats stats;
 
     for (int timestep = 1; ; ++timestep) {
         const std::string tag = makeTimestepTag(timestep);
@@ -1156,7 +1206,8 @@ void classify_simulation(
             savedClasses,
             downsample_factor,
             pdistribution_step,
-            write_output
+            write_output,
+            &stats
         );
 
         ++numberOfProcessedTimesteps;
@@ -1185,6 +1236,99 @@ void classify_simulation(
         << numberOfProcessedTimesteps
         << " timestep(s)."
         << std::endl;
+
+    std::cout
+        << "\nProcessed "
+        << numberOfProcessedTimesteps
+        << " timestep(s)."
+        << std::endl;
+
+
+    // ============================================================
+    // Simulation-wide classification statistics
+    // ============================================================
+
+    std::cout << "\n========== SIMULATION CLASSIFICATION SUMMARY ==========\n";
+
+    std::cout << "Total classified cells: "
+            << stats.classifications << '\n';
+
+    std::cout << "Total classification time (s): "
+            << std::fixed << std::setprecision(6)
+            << stats.totalLoopSeconds << '\n';
+
+    if (stats.classifications > 0) {
+
+        const double averageTime =
+            stats.totalLoopSeconds /
+            static_cast<double>(stats.classifications);
+
+        std::cout << "Average classification time per cell (us): "
+                << averageTime * 1.0e6 << '\n';
+
+    } else {
+        std::cout << "Average classification time per cell: undefined\n";
+    }
+
+
+    // ============================================================
+    // Simulation-wide nplane = 2 statistics
+    // ============================================================
+
+    std::cout << "\n========== NPLANE = 2 DIAGNOSTIC ==========\n";
+
+    if (stats.nplaneTimesteps > 0) {
+
+        const std::uint64_t correctlyIdentified =
+            stats.nplane2Sheet + stats.nplane2SheetEdge;
+
+        std::cout << "Evaluated timesteps: "
+                << stats.nplaneTimesteps << " / "
+                << numberOfProcessedTimesteps << '\n';
+
+        std::cout << "Total PLIC cells with nplane = 2: "
+                << stats.nplane2Total << '\n';
+
+        std::cout << "Classified as sheet (3): "
+                << stats.nplane2Sheet << '\n';
+
+        std::cout << "Classified as sheet edge (5): "
+                << stats.nplane2SheetEdge << '\n';
+
+        std::cout << "Classified as other: "
+                << stats.nplane2Other << '\n';
+
+        std::cout << "Unmapped PLIC cells: "
+                << stats.nplane2Unmapped << '\n';
+
+        std::cout << "Correctly identified as sheet/sheet edge: "
+                << correctlyIdentified << '\n';
+
+        if (stats.nplane2Total > 0) {
+
+            const double recall =
+                static_cast<double>(correctlyIdentified) /
+                static_cast<double>(stats.nplane2Total);
+
+            std::cout << std::fixed << std::setprecision(2);
+
+            std::cout << "nplane=2 sheet/sheet-edge recall (%): "
+                    << 100.0 * recall << '\n';
+
+        } else {
+            std::cout << "nplane=2 sheet/sheet-edge recall: "
+                    << "undefined (no nplane=2 cells)\n";
+        }
+
+    } else {
+
+        std::cout << "nplane diagnostic unavailable.\n";
+        std::cout << "Requires downsample_factor = 1 "
+                << "and a valid PLIC array 'nplane'.\n";
+    }
+
+    std::cout << "=======================================================\n";
+    
 }
 
 } // namespace IRL

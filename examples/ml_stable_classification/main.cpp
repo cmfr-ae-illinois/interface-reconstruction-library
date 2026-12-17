@@ -352,6 +352,13 @@ int main (int argc, char* argv[]) {
     std::vector<std::vector<std::size_t>>
         reference_timestep_cell_counts;
 
+    // Classifier parameters for stable classification. These are fixed for all runs.
+    int canonicalize_symmetries = 48;
+    float noise_stddev = 0.0f;
+    float epsilon_connectivity = 1e-12f;
+    int stencil_size = 5;
+    int include_Moments = 1;
+
     // Train and evaluate all model runs
     for (int run = 1; run < no_runs+1; ++run) {
         std::cout
@@ -369,7 +376,7 @@ int main (int argc, char* argv[]) {
         run_dirs.push_back(run_dir);
 
         // Create a fresh classifier for this run.
-        IRL::MLClassifier ml;
+        IRL::MLClassifier ml(stencil_size, epsilon_connectivity, canonicalize_symmetries, noise_stddev, include_Moments);
 
         ml.loadDataset(dataset_path);
 
@@ -781,7 +788,7 @@ int main (int argc, char* argv[]) {
     // ---------------------------------------------------------------------
 
     {
-        IRL::MLClassifier most_agreeing;
+        IRL::MLClassifier most_agreeing (stencil_size, epsilon_connectivity, canonicalize_symmetries, noise_stddev, include_Moments);
 
         most_agreeing.loadModel(
             most_agreeing_model_path.string(),

@@ -281,11 +281,10 @@ int main (int argc, char* argv[]) {
     ml.updateTrainingParameters(learning_rate, batch_size, max_epochs, reduce_lr_patience, early_stop_patience);
     //ml.generateDataset();
     //ml.loadDataset("/home/quirin/mlcfd/Datasets/SixClasses/Thesis2/ZerothMoments/data/data.bin");
-    //ml.loadDataset("/home/quirin/mlcfd/Datasets/SixClasses/NoEllipsoidLigTips/s5_2M/data/data.bin");
-    //ml.appendDataset("/home/quirin/mlcfd/Datasets/SixClasses/NoEllipsoidLigTips/s5_1M/data/data.bin", false);
+    //ml.loadDataset("/home/quirin/mlcfd/Datasets/SixClasses/Paper/s5_2M/1stMoments/data/data.bin");
+    //ml.appendDataset("/home/quirin/mlcfd/Datasets/SixClasses/Paper/s5_1M/data/data.bin", false);
     //ml.retain_only_0th_moments();
     //ml.saveDataset("data");
-
 
     //ml.preprocess_data();
     //ml.saveDataset("data");
@@ -295,10 +294,12 @@ int main (int argc, char* argv[]) {
     //ml.trainModel();
     //ml.outputTrainingResults();
     //ml.saveModel("model/");
-    ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/NoEllipsoidLigTips/s5_2M/stable_run_models/2026-08-29_032729/run_9/ml_model.pt"); 
+    //ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/NoEllipsoidLigTips/s5_2M/stable_run_models/2026-08-29_032729/run_9/ml_model.pt"); 
     //ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/Thesis2/ZerothMoments/stable_run_models/2026-07-15_164648/run_2/ml_model.pt"); //Thesis zeroth most agreeing
     //ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/Thesis2/FirstMoments/stable_run_models/2026-07-01_014127/run_4/ml_model.pt"); // Thesis first moments most agreeing
     //ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/Thesis2/FirstMomentsEigv/stable_run_models/2026-06-30_203023/run_0/ml_model.pt"); // Thesis first moments eigenvalues most agreeing
+    //ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/Paper/s5_2M/0thMoments/stable_run_models/2026-11-01_082256/run_8_most_agreeing/ml_model.pt"); // Paper zeroth moments most agreeing
+    ml.loadModel("/home/quirin/mlcfd/Datasets/SixClasses/Paper/s5_2M/1stMoments/stable_run_models/2026-11-01_121050/run_2_most_agreeing/ml_model.pt"); //Paper 1st moments mostagreeing
     //ml.exportRuntimeWeightsAndBiasesHeader();
 
     //IRL::MLClassifierNoTorch ml_no_torch(stencil_size);

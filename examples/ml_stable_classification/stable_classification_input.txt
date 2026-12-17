@@ -1,4 +1,4 @@
-/home/quirin/mlcfd/Datasets/SixClasses/NoEllipsoidLigTips/s5_2M/data/data.bin
+/home/quirin/mlcfd/Datasets/SixClasses/Paper/s5_2M/1stMoments/data/data.bin
 2
 Jet
 /home/quirin/mlcfd/Repositories/round-jet/data

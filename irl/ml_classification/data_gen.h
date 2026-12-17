@@ -591,6 +591,27 @@ namespace IRL {
                         if (reject_sample) break;
                     }
 
+                    // Additional minimum-thickness check for well-resolved sheets
+                    if (!subgrid && !reject_sample) {
+
+                        const double dx = std::max(0.0,
+                            std::abs(paraboloid_x.dot(datum))
+                            - 0.5 * paraboloid_x.cwiseAbs().sum());
+
+                        const double dy = std::max(0.0,
+                            std::abs(paraboloid_y.dot(datum))
+                            - 0.5 * paraboloid_y.cwiseAbs().sum());
+
+                        const double min_local_thickness =
+                            thickness
+                            + (coeff1p1 - coeff1p2) * dx * dx
+                            + (coeff2p1 - coeff2p2) * dy * dy;
+
+                        if (min_local_thickness < min_thickness) {
+                            reject_sample = true;
+                        }
+                    }
+
                     if (reject_sample) {
                         continue;
                     }
@@ -831,6 +852,27 @@ namespace IRL {
                         if (reject_sample) break;
                     }
 
+                    // Additional minimum-thickness check for well-resolved sheets
+                    if (!subgrid && !reject_sample) {
+
+                        const double dx = std::max(0.0,
+                            std::abs(paraboloid_x.dot(datum))
+                            - 0.5 * paraboloid_x.cwiseAbs().sum());
+
+                        const double dy = std::max(0.0,
+                            std::abs(paraboloid_y.dot(datum))
+                            - 0.5 * paraboloid_y.cwiseAbs().sum());
+
+                        const double min_local_thickness =
+                            thickness
+                            + (coeff1p1 - coeff1p2) * dx * dx
+                            + (coeff2p1 - coeff2p2) * dy * dy;
+
+                        if (min_local_thickness < min_thickness) {
+                            reject_sample = true;
+                        }
+                    }
+
                     if (reject_sample) {
                         continue;
                     }
@@ -867,17 +909,41 @@ namespace IRL {
 
                 new_normal.normalize();
 
-                // Quick check if the central cell will be cut with this new plane, if not, reject and try again
-                const double half_width = 0.5;                   // inscribed sphere radius of unit cube
-                const double half_diag  = 0.86618;                // half diagonal of unit cube
-                double dist = std::abs(new_normal * new_datum); 
-                bool definitely_cut = (dist < half_width);
-                bool definitely_not_cut = (dist > half_diag);
-                if (definitely_cut && !cutInsideCentralCell) {
-                    continue; // violates condition, reject early
-                }
-                if (definitely_not_cut && cutInsideCentralCell) {
-                    continue; // violates condition, reject early
+                // // Quick check if the central cell will be cut with this new plane, if not, reject and try again
+                // const double half_width = 0.5;                   // inscribed sphere radius of unit cube
+                // const double half_diag  = 0.86618;                // half diagonal of unit cube
+                // double dist = std::abs(new_normal * new_datum); 
+                // bool definitely_cut = (dist < half_width);
+                // bool definitely_not_cut = (dist > half_diag);
+                // if (definitely_cut && !cutInsideCentralCell) {
+                //     continue; // violates condition, reject early
+                // }
+                // if (definitely_not_cut && cutInsideCentralCell) {
+                //     continue; // violates condition, reject early
+                // }
+
+                // Exact plane/cube intersection test for a unit cell centered at the origin
+                const double d = std::abs(new_normal * new_datum);
+
+                const double half_extent =
+                    0.5 * (
+                        std::abs(new_normal[0]) +
+                        std::abs(new_normal[1]) +
+                        std::abs(new_normal[2])
+                    );
+
+                const double tol = 1.0e-10;
+
+                const bool intersectsCentralCell = (d < half_extent - tol);
+
+                if (cutInsideCentralCell) {
+                    if (!intersectsCentralCell) {
+                        continue;
+                    }
+                } else {
+                    if (d <= half_extent + tol) {
+                        continue;
+                    }
                 }
 
 
@@ -4937,6 +5003,19 @@ namespace IRL {
                     random_origin_coord(eng)
                 );
 
+                // Extra check to ensure the tips lie outside the central cell
+                const Eigen::Vector3d long_axis_direction = R.col(0);
+
+                const double cell_half_extent =
+                    0.5 * long_axis_direction.cwiseAbs().sum();
+
+                const double center_offset =
+                    std::abs(origin.dot(long_axis_direction));
+
+                if (center_offset + cell_half_extent >= a - 1.0e-3) {
+                    continue;
+                }
+
                 generateSpecificEllipsoid(
                     vfrac,
                     firstMoment,
@@ -5222,6 +5301,35 @@ namespace IRL {
             }
         }
 
+        static bool sheetRimOutsideCentralCell(
+            const Eigen::Vector3d& origin,
+            const Eigen::Vector3d& a_direction,
+            const Eigen::Vector3d& b_direction,
+            double a,
+            double b)
+        {
+            const double limit = (1.0 - 1.0e-3) * (1.0 - 1.0e-3);
+
+            for (double x : {-0.5, 0.5}) {
+                for (double y : {-0.5, 0.5}) {
+                    for (double z : {-0.5, 0.5}) {
+
+                        const Eigen::Vector3d rel =
+                            Eigen::Vector3d(x, y, z) - origin;
+
+                        const double u = rel.dot(a_direction) / a;
+                        const double v = rel.dot(b_direction) / b;
+
+                        if (u * u + v * v >= limit) {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
         void generateEllipsoidSheet(
             std::vector<std::vector<std::vector<double>>>& vfrac,
             std::vector<std::vector<std::vector<Eigen::Vector3d>>>& firstMoment,
@@ -5236,7 +5344,7 @@ namespace IRL {
                 max_long_axis <= min_long_axis ||
                 min_short_axis < machineZero ||
                 max_short_axis <= min_short_axis) {
-                throw std::runtime_error("generateEllipsoidLigament: invalid axis bounds.");
+                throw std::runtime_error("generateEllipsoidSheet: invalid axis bounds.");
             }
 
             auto random_rotation_matrix = [&]() {
@@ -5303,6 +5411,12 @@ namespace IRL {
                     random_origin_coord(eng),
                     random_origin_coord(eng)
                 );
+
+                // Extra checkto make sure the entrie rim does not intersect the central cell
+                if (!sheetRimOutsideCentralCell(
+                        origin, R.col(0), R.col(1), a, b)) {
+                    continue;
+                }
 
                 generateSpecificEllipsoid(
                     vfrac,
@@ -5526,7 +5640,13 @@ namespace IRL {
                     // negative-a direction, while central_plane_point remains
                     // in the sheet's a-b plane.
                 }
-
+                
+                // Extra check to make sure the entire rim is outside the central cell
+                if (!cut_inside_central_cell &&
+                    !sheetRimOutsideCentralCell(
+                        origin, a_direction, b_direction, a, b)) {
+                    continue;
+                }
                 generateSpecificEllipsoid(
                     vfrac,
                     firstMoment,
